@@ -1,188 +1,273 @@
-# CLI 기반 파일 영구 저장 가계부 서비스 (`budget_app`)
+# 용돈 기입장 프로그램 만들기
+(`budget_app`)
 
 Python 3.10 이상의 표준 라이브러리만을 활용하여 구축한 콘솔 기반 가계부 서비스입니다.  
-단순한 스크립트 작성을 넘어 **모듈화 책임 분리, `yield` 기반 스트리밍 처리, 임시 파일 교체 기반의 원자적(Atomic) 쓰기, 데코레이터를 통한 횡단 관심사 분리, 타입 힌트 계약**을 적용하여 예외 상황에서도 데이터 정합성을 보장하도록 설계되었습니다.
+단순한 입출력 스크립트를 넘어 **계층별 모듈 분리, `yield` 기반 제너레이터 스트리밍, 임시 파일 교체를 통한 원자적(Atomic) 쓰기, 데코레이터 기반 횡단 관심사 분리, 타입 힌트 계약**을 적용해 예외 상황에서도 데이터 정합성을 보장하도록 설계되었습니다.
 
 ---
 
 ## 1. 실행 환경 및 실행 방법
 
-### 개발 및 실행 환경
+### 실행 환경
 - **Python 버전**: Python 3.10 이상
-- **외부 종속성**: 없음 (Python 표준 라이브러리 `json`, `csv`, `os`, `tempfile`, `argparse`, `dataclasses`, `datetime` 등만 사용)
+- **외부 라이브러리**: 없음 (Python 표준 라이브러리 `json`, `csv`, `os`, `tempfile`, `argparse`, `dataclasses`, `datetime`, `typing`만 사용)
 
-### 실행 방법
-프로젝트 루트 디렉터리(`budget_project`)에서 실행합니다.
+### 기본 실행 방법
+프로젝트 루트 디렉터리(`budget_project`)에서 모듈 형태로 실행합니다.
 
 ```bash
-# 전체 명령어 도움말 확인
+# 전체 명령어 및 옵션 도움말 확인
 python -m budget_app --help
 
-# 특정 명령어 세부 옵션 확인
+# 개별 명령어 세부 사용법 확인
 python -m budget_app <command> --help
+
+# 사용자 지정 데이터 저장 경로 사용 시 (--data-dir 옵션)
+python -m budget_app --data-dir ./custom_data list
 ```
 
 ---
 
-## 2. 저장 파일 위치 및 데이터 스키마
+## 2. 과제 목표
 
-기본 저장 경로는 `./data`이며, 실행 시 3개의 독립된 JSONL 파일로 분리 관리됩니다 (`--data-dir` 옵션으로 변경 가능).
+- **영구 데이터 관리**: 파일 기반(JSONL)으로 거래, 카테고리, 예산 데이터를 3개 이상의 파일로 분리 저장하여 프로그램 재실행 후에도 데이터를 안전하게 보존합니다.
+- **대용량 대응 스트리밍**: 전체 데이터를 메모리에 적재하지 않고 `yield` 제너레이터로 한 줄씩 스트리밍 처리하여 메모리 효율성을 확보합니다.
+- **유지보수 가능한 계층화 설계**: 모델, 저장소, 비즈니스 로직, CLI, 데코레이터로 책임을 명확히 분리하고 타입 힌트로 입출력 계약을 명시합니다.
+- **장애 복원력 및 사용자 경험**: 파일 수정/삭제 시 원자적 교체(Atomic Write)로 데이터 손상을 방지하고, 런타임 예외 발생 시 스택트레이스 대신 원인과 해결 힌트를 안내합니다.
 
-- `data/transactions.jsonl`: 거래 내역 데이터 (개행 구분 JSON)
-- `data/categories.jsonl`: 카테고리 목록 (최초 실행 시 `food`, `transport`, `rent`, `salary`, `culture`, `etc` 기본 시딩)
-- `data/budgets.jsonl`: 월별 예산 데이터
+---
+
+## 3. 실행 명령어 정리 및 설명
+
+### ① 거래 추가 (`add`) — 대화형 입력
+실행 후 프롬프트 안내에 따라 날짜, 타입, 카테고리, 금액, 메모, 태그를 순차 입력합니다.
+```bash
+$ python -m budget_app add
+[거래 추가 - 대화형 입력]
+날짜(YYYY-MM-DD): 2024-01-15
+타입(income/expense): expense
+카테고리: food
+금액(양수): 15000
+메모(선택): 점심 식사
+태그(쉼표로 구분, 없으면 엔터): lunch,meal
+[저장 완료] id=TX-000001
+```
+
+### ② 거래 목록 조회 (`list`) — 스트리밍 및 최신순 정렬
+```bash
+$ python -m budget_app list --limit 5
+TX-000002 | 2024-01-25 | income  | salary     | 3000000  | 1월 급여
+TX-000001 | 2024-01-15 | expense | food       | 15000    | 점심 식사
+```
+
+### ③ 거래 조건 검색 (`search`) — 다중 필터링
+기간(`--from`, `--to`), 카테고리(`--category`), 타입(`--type`), 메모 키워드(`--q`), 태그(`--tag`) 조건을 조합하여 검색합니다.
+```bash
+$ python -m budget_app search --from 2024-01-01 --to 2024-01-31 --category food --q 점심
+TX-000001 | 2024-01-15 | expense | food       | 15000 | 점심 식사
+```
+
+### ④ 예산 설정 (`budget set`) 및 월별 요약 (`summary`)
+월별 예산을 설정한 뒤 요약을 조회하면 수입/지출/잔액, 예산 사용률(%), 초과 경고, 지출 상위 카테고리가 출력됩니다.
+```bash
+$ python -m budget_app budget set --month 2024-01 --amount 500000
+[저장 완료] 2024-01 예산 500000원
+
+$ python -m budget_app summary --month 2024-01 --top 3
+총 수입: 3,000,000원
+총 지출: 550,000원
+잔액: 2,450,000원
+예산: 500,000원 (사용률 110.0%)
+[경고] 예산을 50,000원 초과했습니다!
+
+지출 TOP 2
+1) rent 500,000원
+2) food 50,000원
+```
+
+### ⑤ 카테고리 관리 (`category add / list / remove`)
+```bash
+# 카테고리 추가 (대화형)
+$ python -m budget_app category add
+카테고리명: health
+[저장 완료] category=health
+
+# 등록된 카테고리 조회
+$ python -m budget_app category list
+
+# 사용 중인 카테고리 삭제 시 대체 카테고리(--replace-with) 지정 필수
+$ python -m budget_app category remove --name food --replace-with etc
+[삭제 완료] category=food
+```
+
+### ⑥ 거래 수정 (`update`) 및 삭제 (`delete`)
+수정 기능은 명확성과 재현성을 위해 **옵션 인자 기반**으로 고정 구현되어 있습니다.
+```bash
+# 특정 거래 수정
+$ python -m budget_app update --id TX-000001 --amount 18000 --memo "점심(특식)"
+[수정 완료] id=TX-000001
+
+# 특정 거래 삭제
+$ python -m budget_app delete --id TX-000001
+[삭제 완료] id=TX-000001
+```
+
+### ⑦ CSV 내보내기 (`export`) 및 가져오기 (`import`)
+```bash
+# 특정 월 내역을 CSV로 내보내기 (--month 또는 --from/--to 필수)
+$ python -m budget_app export --out export.csv --month 2024-01
+[완료] export.csv (2 records)
+
+# CSV 파일에서 일괄 가져오기
+$ python -m budget_app import --from export.csv
+[완료] imported=2, skipped=0
+```
+
+---
+
+## 4. 기능 및 예외 처리 요구사항
+
+- **입력값 검증 (`models.py` / `services.py`)**:
+  - 날짜 형식 오류(`YYYY-MM-DD` 불일치), 0 이하의 금액, `income`/`expense` 외의 타입, 미등록 카테고리 입력 시 즉시 검증 예외를 발생시킵니다.
+- **카테고리 참조 무결성 보호**:
+  - 기존 거래 내역에서 참조 중인 카테고리를 `category remove`로 삭제하려 할 때 단순 삭제를 차단하고 `--replace-with`로 대체 카테고리를 지정하도록 강제하여 고아 데이터(Orphan Data) 발생을 방지합니다.
+- **스택트레이스 차단 및 표준 종료 코드 (`decorators.py`)**:
+  - 전역 예외 처리 데코레이터(`@handle_cli_error`)를 통해 파이썬 내부 트레이스백 노출을 원천 차단하고 `[오류]` 원인과 `[힌트]` 해결 가이드를 출력합니다.
+  - 정상 실행 완료 시 종료 코드 `0`, 입력 오류 및 파일 누락 등 예외 발생 시 `sys.exit(1)`, 사용자 강제 중단(`Ctrl+C`) 시 `sys.exit(130)`을 반환합니다 (`echo $?`로 확인 가능).
+
+```bash
+$ python -m budget_app update --id TX-000001 --date 2024-99-99
+[오류] 날짜 형식이 올바르지 않습니다 (YYYY-MM-DD): 2024-99-99
+[힌트] 입력값의 형식 및 필수 조건을 다시 확인하세요.
+
+$ echo $?
+1
+```
+
+---
+
+## 5. 파일 구조
+
+```text
+budget_project/
+├── data/                        # 런타임 자동 생성 영구 저장소
+│   ├── transactions.jsonl       # 거래 내역 데이터
+│   ├── categories.jsonl         # 카테고리 목록 데이터
+│   └── budgets.jsonl            # 월별 예산 데이터
+├── budget_app/                  # 메인 애플리케이션 패키지
+│   ├── __init__.py              # 패키지 초기화
+│   ├── __main__.py              # python -m budget_app 실행 진입점
+│   ├── models.py                # 데이터 모델(dataclass) 및 자체 검증 로직
+│   ├── repository.py            # 파일 I/O, 제너레이터 스트리밍, 원자적 쓰기
+│   ├── services.py              # 핵심 비즈니스 로직, 통계 집계, CSV 입출력
+│   ├── decorators.py            # 공통 예외 처리 및 실행 시간 측정 데코레이터
+│   └── cli.py                   # argparse 명령어 라우팅 및 대화형 입출력 UI
+├── .gitignore                   # 캐시 및 임시 파일 제외 설정
+└── README.md                    # 프로젝트 설계 및 사용 설명서
+```
+
+---
+
+## 6. 주요 모듈 및 클래스 설계
+
+단일 책임 원칙(SRP)에 따라 코드를 5개의 기능 모듈로 분리하고 각 클래스의 역할 경계를 명확히 설정했습니다.
+
+| 모듈 | 주요 클래스 / 함수 | 책임 경계 (Responsibility) |
+|---|---|---|
+| `models.py` | `Transaction`, `Budget`, `Category` | 도메인 데이터 구조 정의(`dataclass`) 및 필드 단위 무결성 검증(`validate()`) 전담 |
+| `repository.py` | `FileRepository` | 디스크 경로 초기화, JSONL 직렬화/역직렬화, 제너레이터 스트리밍, 임시 파일 기반 원자적 교체 I/O 전담 (비즈니스 규칙 미개입) |
+| `services.py` | `BudgetService` | `FileRepository`를 주입받아 ID 자동 발급, 검색 필터링, 월별 통계·예산 초과 계산, 카테고리 치환 삭제, CSV 파싱 조율 |
+| `decorators.py` | `handle_cli_error`, `timed_execution` | CLI 진입점의 예외 가로채기, 통일된 오류/힌트 메시지 포맷팅, 프로세스 종료 코드 제어 분리 |
+| `cli.py` | `main`, `run_interactive_add` | `argparse` 기반 인자 파싱, 사용자 프롬프트(`input()`) 처리, 터미널 결과 출력 포맷팅 |
+
+### 파일 수정/삭제 시 원자적 처리 (`_atomic_write`)
+파일에 직접 덮어쓰기(`w`)를 수행하는 도중 프로세스가 비정상 종료되면 원본 데이터가 유실될 수 있습니다. 이를 방지하기 위해 `FileRepository._atomic_write()`는 같은 디렉터리에 임시 파일(`tempfile.NamedTemporaryFile`)을 생성해 전체 내용을 먼저 기록한 뒤, OS 커널 수준의 원자적 연산인 `os.replace(temp_name, target_path)`로 원본 파일을 한 번에 교체합니다.
+
+---
+
+## 7. 데이터 파일 및 CSV 스키마 설명
+
+### 영구 저장 데이터 파일 (JSONL 형식)
+최초 실행 시 `./data` 폴더가 없으면 자동 생성되며 3개의 JSONL 파일로 분리 저장됩니다.
+1. **`transactions.jsonl`**: `{"id": "TX-000001", "type": "expense", "date": "2024-01-15", "amount": 15000, "category": "food", "memo": "점심 식사", "tags": ["lunch", "meal"]}` 형태로 한 줄에 한 건씩 저장됩니다.
+2. **`categories.jsonl`**: 최초 실행 시 기본 카테고리(`food`, `transport`, `rent`, `salary`, `culture`, `etc`)가 자동 시딩되며 이후 추가/삭제 내역이 영구 반영됩니다.
+3. **`budgets.jsonl`**: `{"month": "2024-01", "amount": 500000}` 형태로 월별 예산 설정값이 영구 저장됩니다.
 
 ### Import / Export CSV 스키마
-- **인코딩**: UTF-8 (헤더 라인 포함)
+- **인코딩**: UTF-8 (첫 줄 헤더 필수 포함)
 
-| Column | Required | Type / Format | Description |
+| 컬럼명 | 필수 여부 | 형식 / 타입 | 설명 |
 |---|---|---|---|
-| `date` | Y | YYYY-MM-DD | 거래 일자 |
-| `type` | Y | String | `income` 또는 `expense` |
-| `category` | Y | String | 시스템에 기등록된 카테고리 |
-| `amount` | Y | Integer | 0보다 큰 양의 정수 |
-| `memo` | N | String | 거래 메모 |
-| `tags` | N | String | 쉼표(`,`)로 구분된 태그 목록 |
+| `date` | Y | `YYYY-MM-DD` | 거래 발생 일자 |
+| `type` | Y | `income` / `expense` | 수입 또는 지출 구분 |
+| `category` | Y | 문자열 | `categories.jsonl`에 등록된 유효 카테고리 |
+| `amount` | Y | 양의 정수 | 0보다 큰 거래 금액 |
+| `memo` | N | 문자열 | 거래 상세 메모 (생략 가능) |
+| `tags` | N | 쉼표(`,`) 구분 문자열 | 다중 태그 문자열 (예: `meal,lunch`) |
 
 ---
 
-## 3. 평가 항목별 상세 설명 및 검증
+## 8. 과제 개념 정리
 
-### [항목 1] 기능 요구사항 및 신뢰성 검증
+### ① `yield` 제너레이터 기반 스트리밍 처리
+- **구현 방식**: `FileRepository.stream_transactions()`에서 `f.readlines()`로 전체 파일을 리스트로 읽지 않고, 파일 스트림을 순회하며 `yield Transaction(...)`으로 레코드를 하나씩 방출합니다.
+- **이점**: 데이터 건수가 늘어나도 전체 파일을 RAM에 적재하지 않고 한 줄 단위로 소비하므로 **메모리 공간 복잡도를 $O(1)$로 일정하게 유지**할 수 있습니다.
 
-1. **명령어 동작 (`add`, `list`, `search`, `summary`, `budget`, `category`, `update`, `delete`, `export`, `import`)**
-   - **`add` (대화형)**: 날짜, 타입, 카테고리, 금액, 메모, 태그를 순차 입력받아 검증 후 신규 ID(`TX-000001` 형태)를 발급하여 저장합니다.
-   - **`list` (스트리밍)**: `--limit` 옵션을 지원하며, 최신순(날짜 및 ID 내림차순)으로 내역을 정렬하여 출력합니다.
-   - **`search` (조건 검색)**: `--from`, `--to`, `--category`, `--type`, `--q`(메모 검색어), `--tag` 조건을 결합해 스트리밍 필터링합니다.
-   - **`summary` & `budget` (월별 요약 및 예산 경고)**:
-     ```bash
-     $ python -m budget_app budget set --month 2024-01 --amount 500000
-     [저장 완료] 2024-01 예산 500000원
+### ② 데코레이터를 통한 공통 관심사 분리
+- **구현 방식**: `@handle_cli_error` 데코레이터를 `cli.py`의 `main()` 함수에 적용하여 모든 하위 커맨드 실행 중 발생하는 `ValueError`, `FileNotFoundError`, `KeyboardInterrupt` 등을 중앙에서 일괄 처리합니다.
+- **이점**: 각 명령어 핸들러마다 중복된 `try-except` 블록을 제거해 핵심 로직의 가독성을 높이고, 오류 메시지 출력 규칙과 종료 코드를 단일 지점에서 일관되게 관리할 수 있습니다.
 
-     $ python -m budget_app summary --month 2024-01 --top 3
-     총 수입: 3,000,000원
-     총 지출: 550,000원
-     잔액: 2,450,000원
-     예산: 500,000원 (사용률 110.0%)
-     [경고] 예산을 50,000원 초과했습니다!
-
-     지출 TOP 2
-     1) rent 500,000원
-     2) food 50,000원
-     ```
-   - **`category` (카테고리 무결성)**:
-     - `category add`: 대화형으로 새 카테고리를 등록합니다.
-     - `category list`: 등록된 카테고리 목록을 조회합니다.
-     - `category remove`: 해당 카테고리를 사용 중인 거래 내역이 존재하면 삭제를 차단하며, `--replace-with <대체카테고리>` 옵션을 강제하여 기존 거래 데이터의 카테고리를 일괄 치환한 뒤 삭제합니다.
-   - **`update` (옵션 기반 확정)**: `--id`를 필수로 받아 변경이 명시된 필드만 검증 후 갱신합니다. 없는 ID 입력 시 에러를 반환합니다.
-   - **`delete`**: `--id`를 받아 대상을 제거합니다. 존재하지 않는 ID는 삭제 실패 메시지를 반환합니다.
-   - **`export` / `import`**:
-     - `export --out <파일명> --month YYYY-MM`: 지정 월 데이터를 CSV 규격으로 추출합니다.
-     - `import --from <파일명>`: CSV 행을 파싱하여 등록하며, 완료 시 `[완료] imported=N, skipped=M` 결과를 출력합니다.
-
-2. **영구 저장 보장 (3개 분리 파일)**
-   - 프로세스가 완전히 종료된 후 재실행하더라도 `data/transactions.jsonl`, `data/categories.jsonl`, `data/budgets.jsonl`에 저장된 상태가 영구 보존됩니다.
-
-3. **스택트레이스 차단 및 비정상 종료 코드 반환**
-   - 시스템 전역에 `@handle_cli_error` 데코레이터를 적용하여 처리되지 않은 파이썬 트레이스백 노출을 원천 차단했습니다.
-   - 잘못된 형식(유효하지 않은 날짜, 음수 금액, 등록되지 않은 카테고리 등)이나 누락된 파일 접근 시 `[오류]` 원인과 `[힌트]` 해결 가이드를 출력합니다.
-   - 정상 완료 시 `exit code 0`, 검증 실패 및 런타임 오류 시 `sys.exit(1)`, 사용자 중단(`Ctrl+C`) 시 `sys.exit(130)`을 명시적으로 반환합니다 (터미널에서 `echo $?`로 확인 가능).
+### ③ 타입 힌트(Type Hints) 계약
+- **구현 방식**: `TransactionType = Literal["income", "expense"]`, `Optional[str]`, `Generator[Transaction, None, None]` 등을 모든 모델과 함수 시그니처에 명시했습니다.
+- **이점**: 입출력 데이터 타입에 대한 명확한 코드 계약을 제공하여, 실행 전 정적 분석 단계에서 잘못된 인자 전달이나 `None` 참조 오류를 조기에 차단할 수 있습니다.
 
 ---
 
-### [항목 2] 아키텍처 및 계층별 책임 경계
+## 9. 거래가 10만 건으로 늘어난다면? 병목 분석 및 개선 방안
 
-#### 1. 모듈 분리 구조 및 책임 (4계층)
-단일 파일 구성을 지양하고 단일 책임 원칙(SRP)에 따라 4개 계층으로 분리하였습니다.
-- `budget_app/models.py` (**Domain Model**): 순수 데이터 구조(`dataclass`) 및 도메인 자체의 유효성 검증 규칙(`validate()`) 담당.
-- `budget_app/repository.py` (**Data Persistence**): 디렉터리 초기화, JSONL 파일 읽기/쓰기, 제너레이터 스트리밍, 임시 파일 교체 원자적 I/O 전담.
-- `budget_app/services.py` (**Business Logic**): 카테고리 존재 검증, ID 자동 생성, 통계 집계, 예산 초과율 계산, CSV 파싱 및 매핑 처리.
-- `budget_app/cli.py` (**Interface / Presentation**): `argparse` 파싱, 대화형(`input()`) 인터랙션, 터미널 문자열 포맷팅, 데코레이터 적용.
-- `budget_app/decorators.py` (**Cross-Cutting Concerns**): 예외 가로채기 및 실행 시간 측정 등 공통 관심사 분리.
+거래 데이터가 10만 건 이상으로 증가할 경우 현재의 순차 파일 스캔 및 전체 재작성 구조에서 발생하는 병목 지점과 개선 아키텍처는 다음과 같습니다.
 
-#### 2. 클래스 책임 경계 설계
-- **`Transaction`, `Budget`, `Category`**:
-  - 각 엔티티의 필드 구조를 정의하고, 객체 스스로 데이터 유효성(`amount > 0`, 날짜 정규식 검증 등)을 입증하는 책임을 집니다.
-- **`FileRepository`**:
-  - 물리 디스크 파일과의 통신만 담당합니다. 비즈니스 규칙(예: 예산 초과 여부 등)을 알지 못하며, 오직 포맷 직렬화/역직렬화 및 파일 무결성 보장에만 집중합니다.
-- **`BudgetService`**:
-  - `FileRepository`를 주입받아 비즈니스 플로우를 제어합니다. 카테고리 삭제 시 트랜잭션의 참조 무결성을 확인하거나 요약 리포트를 가공하는 핵심 계산을 담당합니다.
+### 처리 구조 및 병목 비교 흐름
 
-#### 3. 파일 기반 `update` / `delete`의 안전한 처리 방식 (원자적 교체)
-파일을 직접 수정(`r+`, `w`)할 때 프로세스가 강제 종료되면 파일이 빈 채로 남거나 손상(Corruption)될 위험이 있습니다.  
-이를 방지하기 위해 `FileRepository._atomic_write()` 메서드를 구축하였습니다:
-1. 대상 파일이 위치한 디렉터리에 `tempfile.NamedTemporaryFile`을 생성하여 새 데이터를 완전히 기록합니다.
-2. 디스크 플러시가 완료된 후, 운영체제 커널 수준의 원자적 시스템 콜인 `os.replace(temp_name, target_path)`를 호출합니다.
-3. 이로 인해 쓰기 도중 에러가 나더라도 기존 원본 파일은 손상되지 않고 보존됩니다.
+```text
+[현재 구조: 10만 건 처리 시 병목 발생]
+  요청 (update/delete/list)
+   │
+   ├─► (병목 1) 전체 파일 순차 읽기 O(N) ──► 메모리 적재 후 전체 정렬 O(N log N)
+   ├─► (병목 2) 단건 수정/삭제 시 10만 줄 전체 임시파일 재작성 O(N) 디스크 I/O
+   └─► (병목 3) 신규 ID 발급 시 매번 전체 순회하여 최댓값 탐색 O(N)
 
----
+[개선 구조: 인덱스 + Append-Only 로그 + 시퀀스 분리]
+  요청 (update/delete/list)
+   │
+   ├─► (개선 1) 인덱스 파일(index.json) 조회 O(1) ──► 파일 오프셋(seek) 점프 읽기
+   ├─► (개선 2) 수정/삭제 이력을 파일 끝에 Append O(1) ──► 주기적 Compaction 수행
+   └─► (개선 3) 메타 파일(seq.json)에서 마지막 ID 즉시 조회 및 증가 O(1)
+```
 
-### [항목 3] 기술적 의사결정 및 고급 문법 적용
-
-#### 1. `yield` 제너레이터 스트리밍 구현과 선택 이유
-- **구현 방식 (`FileRepository.stream_transactions`)**:
-  ```python
-  def stream_transactions(self) -> Generator[Transaction, None, None]:
-      if not os.path.exists(self.tx_file):
-          return
-      with open(self.tx_file, "r", encoding="utf-8") as f:
-          for line in f:
-              line = line.strip()
-              if line:
-                  data = json.loads(line)
-                  yield Transaction(...)
-  ```
-- **선택 이유 ($O(1)$ 공간 복잡도)**:
-  - 파일 전체를 `f.readlines()`나 `json.load()`로 한 번에 메모리(RAM)에 적재하면, 레코드 수가 급증할 때 메모리 사용량이 선형적으로 증가합니다($O(N)$).
-  - `yield`를 사용하면 파일 포인터에서 한 줄씩 읽어 역직렬화한 뒤 즉시 이터레이터로 반환하므로, 메모리 점유율을 일정하게($O(1)$) 유지할 수 있습니다. `search` 작업 시 일치하지 않는 데이터는 즉각 가비지 컬렉션 대상이 되어 시스템 부하를 최소화합니다.
-
-#### 2. 데코레이터 분리 이유 (`decorators.py`)
-- **분리 대상**: CLI 진입점의 공통 예외 처리(`@handle_cli_error`)
-- **분리 이유**:
-  - 모든 CLI 분기점마다 `try-except` 블록을 중복 작성하면 핵심 인터랙션 로직이 가려지고 코드 가독성이 급격히 저하됩니다.
-  - 횡단 관심사(AOP)인 **스택트레이스 은닉**, **통일된 [오류]/[힌트] 포맷팅**, **표준 종료 코드 반환(`sys.exit(1)`)**을 데코레이터 단일 지점으로 격리하여 유지보수성을 극대화했습니다.
-
-#### 3. 타입 힌트(Type Hints)의 이점
-- **적용 예시**:
-  ```python
-  TransactionType = Literal["income", "expense"]
-
-  def search_transactions(
-      self,
-      date_from: Optional[str] = None,
-      category: Optional[str] = None,
-      ...
-  ) -> list[Transaction]:
-  ```
-- **이점**:
-  - 함수 호출부와 구현부 간의 파라미터 및 반환값에 대한 **인터페이스 계약(Contract)**을 코드로 명시합니다.
-  - `Literal`을 통해 허용되지 않은 임의의 문자열 입력을 IDE 정적 분석(Pylance/MyPy) 단계에서 사전 차단하며, 누락 가능한 `None` 처리 경로를 명확히 인지할 수 있습니다.
+### 세부 병목 지점 및 해결 전략
+1. **단건 수정/삭제의 전체 재작성 병목 ($O(N)$ 디스크 I/O)**:
+   - *원인*: 1건만 수정하거나 삭제해도 10만 줄 전체를 읽고 임시 파일에 다시 써야 합니다.
+   - *개선*: Append-Only 로그 방식을 도입하여 삭제 시 `{"id": "TX-000100", "deleted": true}` 형태의 톰스톤(Tombstone) 레코드만 파일 끝에 $O(1)$로 추가하고, 유휴 시간에 주기적으로 유효 레코드만 압축(Compaction)합니다.
+2. **전체 정렬 및 조회 병목 ($O(N \log N)$ 시간 / $O(N)$ 메모리)**:
+   - *원인*: 최신순 정렬을 위해 전체 스트림을 메모리에 모은 뒤 `sort()`를 수행합니다.
+   - *개선*: `date` 및 `id`별 파일 바이트 위치(Offset)를 저장하는 별도 경량 인덱스 파일을 유지하여, `file.seek(offset)`으로 필요한 페이지 범위만 즉시 읽어옵니다.
+3. **신규 ID 채번 병목 ($O(N)$ 풀스캔)**:
+   - *원인*: `get_next_transaction_id()` 호출 시 매번 전체 파일을 끝까지 읽어 최대 번호를 찾습니다.
+   - *개선*: 마지막으로 발급된 시퀀스 번호를 별도 메타데이터 파일에 저장해 두고 즉시 $+1$ 하여 발급합니다.
 
 ---
 
-### [항목 4] 확장성 및 데이터 무결성 고려
+## 10. 추가 개념 및 평가항목 정리
 
-#### 1. 저장 포맷 비교: JSONL vs CSV
-본 프로젝트는 메인 저장 포맷으로 **JSONL (JSON Lines)**을 채택했습니다.
-- **장점 비교**:
-  - **스키마 유연성**: `tags`와 같은 가변 길이 리스트 필드나 `memo` 내의 줄바꿈/특수문자가 포함되어도 JSON 직렬화 규격에 의해 한 줄 단위 파싱이 엄격히 보장됩니다. 반면 CSV는 필드 내부 개행(`\n`)이나 쉼표(`,`) 이스케이프 처리가 복잡해 파싱 오류를 유발하기 쉽습니다.
-  - **단일 행 추가 성능**: 레코드 추가 시 파일 끝에 `\n`과 함께 JSON 문자열을 단순 `append`하면 되므로 쓰기 속도가 $O(1)$로 매우 빠릅니다.
-- **단점 및 보완**:
-  - CSV 대비 파일 용량이 다소 커질 수 있으나, 가계부 텍스트 데이터 특성상 크기 차이가 미미하며 스트리밍 읽기를 통해 단점을 상쇄했습니다.
+### ① 저장 포맷 선택 근거: JSONL vs CSV
+- **JSONL 채택 이유**:
+  - 거래 메모(`memo`) 내부에 쉼표(`,`)나 줄바꿈 문자가 포함되거나 다중 태그(`tags: list[str]`)를 저장할 때, CSV는 구분자 충돌 및 이스케이프 파싱 오류가 발생하기 쉽습니다.
+  - 반면 JSONL은 각 행이 독립된 JSON 객체이므로 리스트·문자열 타입이 엄격히 보존되며, 신규 거래 추가 시 파일 끝에 한 줄만 덧붙이는(`append`) $O(1)$ 연산이 가능해 스트리밍 아키텍처에 가장 적합합니다.
+  - 외부 스프레드시트 호환성이 필요한 경우에만 `export`/`import` 기능을 통해 표준 CSV 포맷으로 변환하도록 역할을 분리했습니다.
 
-#### 2. 10만 건 데이터 확장 시 병목 지점 및 개선 방안
-- **현재 구조의 병목 지점**:
-  1. `list` 및 `search` 시 최신순 정렬을 위해 전체 스트림을 `list()`로 감싸 메모리에 모은 뒤 `sort()`를 수행하는 지점 ($O(N \log N)$ 시간 및 $O(N)$ 메모리 소모).
-  2. 단일 건 `update`/`delete` 시 파일 전체를 읽고 다시 쓰는 전체 재작성 방식 ($O(N)$ 디스크 I/O).
-  3. `get_next_transaction_id()`가 매번 전체 레코드를 순회하여 최댓값을 탐색하는 지점.
-- **개선 방안**:
-  1. **인덱스 파일 분리**: ID 역방향 매핑 및 `date -> file offset`을 기록하는 경량 인덱스 테이블을 구축하여 $O(1)$ 랜덤 액세스 지원.
-  2. **Append-Only 로그 + 컴팩션**: 수정/삭제 시 즉시 재작성하지 않고 `Tombstone`(삭제 플래그) 및 최신 상태를 파일 끝에 덧붙인 뒤, 백그라운드 주기적 컴팩션(Compaction) 수행.
-  3. **ID 시퀀스 캐싱**: 메타데이터 파일에 마지막 발급 ID 번호를 별도 저장하여 즉시 발급.
-
-#### 3. CSV Import 중 손상된 행(Corrupted Row) 처리 정책
-외부 데이터 입력 시 신뢰성을 보장하기 위해 **부분 성공 + 상세 리포트(Partial Success with Reporting)** 정책을 채택했습니다:
-- **처리 메커니즘**:
-  - 스트림 파싱 중 특정 행의 컬럼 누락, 날짜 형식 오류, 금액 음수, 미등록 카테고리 참조 등의 예외가 발생하면 해당 트랜잭션만 `skipped` 카운트를 올리고 다음 행 처리를 지속합니다.
-  - 성공한 행은 즉시 안전하게 등록됩니다.
-  - 작업 완료 후 `[완료] imported=N, skipped=M` 형태로 사용자에게 명확히 보고하여 유실된 데이터 건수를 즉각 파악할 수 있도록 신뢰성을 확보했습니다.
+### ② CSV Import 시 손상된 행(Corrupted Row) 처리 및 신뢰성 보장
+- **부분 성공 및 상세 리포트 전략 (`services.py`의 `import_csv`)**:
+  - 외부 CSV 파일을 일괄 등록할 때 중간에 날짜 형식 오류, 음수 금액, 미등록 카테고리가 포함된 불량 행이 섞여 있더라도 전체 작업을 중단시키지 않습니다.
+  - 행 단위로 개별 유효성 검증을 수행하여 정상 데이터는 즉시 안전하게 저장(`imported += 1`)하고, 오류가 있는 행만 건너뜁니다(`skipped += 1`).
+  - 완료 시 `[완료] imported=N, skipped=M` 형태로 성공 및 누락 건수를 명확히 리포트하여 사용자가 유실된 행을 즉시 인지하고 보완할 수 있도록 데이터 신뢰성을 확보했습니다.
