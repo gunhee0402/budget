@@ -16,13 +16,17 @@ Python 3.10 이상의 표준 라이브러리만을 활용하여 구축한 콘솔
 프로젝트 루트 디렉터리(`budget_project`)에서 모듈 형태로 실행합니다.
 
 ```bash
-# 전체 명령어 및 옵션 도움말 확인
+# 1. 저장소 클론 및 폴더 이동 (최초 환경 세팅 시)
+git clone [https://github.com/gunhee0402/budget-app.git](https://github.com/gunhee0402/budget-app.git)
+cd budget-app
+
+# 2. 전체 명령어 및 옵션 도움말 확인
 python -m budget_app --help
 
-# 개별 명령어 세부 사용법 확인
+# 3. 개별 명령어 세부 사용법 확인
 python -m budget_app <command> --help
 
-# 사용자 지정 데이터 저장 경로 사용 시 (--data-dir 옵션)
+# 4. 사용자 지정 데이터 저장 경로 사용 시 (--data-dir 옵션)
 python -m budget_app --data-dir ./custom_data list
 ```
 
@@ -37,12 +41,37 @@ python -m budget_app --data-dir ./custom_data list
 
 ---
 
-## 3. 실행 명령어 정리 및 설명
+## 3. 실행 명령어 정리 및 설명 (시연 가이드)
 
-### ① 거래 추가 (`add`) — 대화형 입력
-실행 후 프롬프트 안내에 따라 날짜, 타입, 카테고리, 금액, 메모, 태그를 순차 입력합니다.
+아래 순서대로 터미널에 입력하면 모든 핵심 기능과 데이터 영구 저장 상태를 처음부터 끝까지 바로 검증할 수 있습니다.
+
+### Step 1. 초기 실행 및 영구 저장 파일 3개 생성 확인
+최초 명령 실행 시 `./data` 디렉터리와 3개의 분리된 JSONL 파일이 자동 생성되며 기본 카테고리가 시딩됩니다.
 ```bash
-$ python -m budget_app add
+# 카테고리 목록 조회 (초기 시딩 실행)
+python -m budget_app category list
+
+# 생성된 3개 저장 파일 확인 (transactions.jsonl, categories.jsonl, budgets.jsonl)
+ls -l data
+```
+**실행 결과:**
+```text
+food
+transport
+rent
+salary
+culture
+etc
+```
+
+### Step 2. 거래 추가 (`add`) — 대화형 입력
+프롬프트 안내에 따라 날짜, 타입, 카테고리, 금액, 메모, 태그를 순차 입력합니다. (지출 1건, 수입 1건 등록 예시)
+```bash
+# 지출 내역 추가
+python -m budget_app add
+```
+**입력 및 결과:**
+```text
 [거래 추가 - 대화형 입력]
 날짜(YYYY-MM-DD): 2024-01-15
 타입(income/expense): expense
@@ -53,74 +82,119 @@ $ python -m budget_app add
 [저장 완료] id=TX-000001
 ```
 
-### ② 거래 목록 조회 (`list`) — 스트리밍 및 최신순 정렬
 ```bash
-$ python -m budget_app list --limit 5
-TX-000002 | 2024-01-25 | income  | salary     | 3000000  | 1월 급여
-TX-000001 | 2024-01-15 | expense | food       | 15000    | 점심 식사
+# 수입 내역 추가 (예산 초과 테스트를 위한 큰 지출 1건 추가 등록)
+python -m budget_app add
+```
+**입력 및 결과:**
+```text
+[거래 추가 - 대화형 입력]
+날짜(YYYY-MM-DD): 2024-01-20
+타입(income/expense): expense
+카테고리: rent
+금액(양수): 500000
+메모(선택): 1월 월세
+태그(쉼표로 구분, 없으면 엔터): fixed
+[저장 완료] id=TX-000002
 ```
 
-### ③ 거래 조건 검색 (`search`) — 다중 필터링
-기간(`--from`, `--to`), 카테고리(`--category`), 타입(`--type`), 메모 키워드(`--q`), 태그(`--tag`) 조건을 조합하여 검색합니다.
+### Step 3. 거래 목록 조회 (`list`) 및 조건 검색 (`search`)
+스트리밍으로 읽어와 최신순(날짜 및 ID 내림차순)으로 출력하며, 다양한 조건 필터링을 지원합니다.
 ```bash
-$ python -m budget_app search --from 2024-01-01 --to 2024-01-31 --category food --q 점심
-TX-000001 | 2024-01-15 | expense | food       | 15000 | 점심 식사
+# 최신순 목록 조회 (--limit 옵션)
+python -m budget_app list --limit 5
+
+# 다중 조건 검색 (기간, 카테고리, 타입, 메모 키워드, 태그)
+python -m budget_app search --from 2024-01-01 --to 2024-01-31 --category food --q 점심
+python -m budget_app search --type expense --tag fixed
+```
+**실행 결과 (`list --limit 5`):**
+```text
+TX-000002 | 2024-01-20 | expense | rent       | 500000 | 1월 월세
+TX-000001 | 2024-01-15 | expense | food       | 15000  | 점심 식사
 ```
 
-### ④ 예산 설정 (`budget set`) 및 월별 요약 (`summary`)
-월별 예산을 설정한 뒤 요약을 조회하면 수입/지출/잔액, 예산 사용률(%), 초과 경고, 지출 상위 카테고리가 출력됩니다.
+### Step 4. 예산 설정 (`budget set`) 및 월별 요약 (`summary`)
+월별 예산을 설정하고 요약을 조회하면 수입/지출/잔액, 예산 사용률(%), 초과 경고, 지출 상위 카테고리가 출력됩니다.
 ```bash
-$ python -m budget_app budget set --month 2024-01 --amount 500000
+# 1) 2024-01 예산 50만 원 설정
+python -m budget_app budget set --month 2024-01 --amount 500000
+
+# 2) 월별 요약 및 지출 TOP 3 조회 (총 지출 515,000원으로 예산 초과 경고 확인)
+python -m budget_app summary --month 2024-01 --top 3
+```
+**실행 결과:**
+```text
 [저장 완료] 2024-01 예산 500000원
 
-$ python -m budget_app summary --month 2024-01 --top 3
-총 수입: 3,000,000원
-총 지출: 550,000원
-잔액: 2,450,000원
-예산: 500,000원 (사용률 110.0%)
-[경고] 예산을 50,000원 초과했습니다!
+총 수입: 0원
+총 지출: 515,000원
+잔액: -515,000원
+예산: 500,000원 (사용률 103.0%)
+[경고] 예산을 15,000원 초과했습니다!
 
 지출 TOP 2
 1) rent 500,000원
-2) food 50,000원
+2) food 15,000원
 ```
 
-### ⑤ 카테고리 관리 (`category add / list / remove`)
+### Step 5. 카테고리 관리 (`category add / list / remove`)
 ```bash
-# 카테고리 추가 (대화형)
-$ python -m budget_app category add
-카테고리명: health
-[저장 완료] category=health
+# 1) 새 카테고리 추가 (대화형)
+python -m budget_app category add
+# 프롬프트 입력 -> 카테고리명: health
 
-# 등록된 카테고리 조회
-$ python -m budget_app category list
+# 2) 사용 중인 카테고리 삭제 시도 (차단 확인)
+python -m budget_app category remove --name food
 
-# 사용 중인 카테고리 삭제 시 대체 카테고리(--replace-with) 지정 필수
-$ python -m budget_app category remove --name food --replace-with etc
-[삭제 완료] category=food
+# 3) 대체 카테고리(--replace-with)를 지정하여 기존 거래 치환 후 안전 삭제
+python -m budget_app category remove --name food --replace-with etc
+```
+**실행 결과 (2번 실행 시 차단 메시지):**
+```text
+[오류] 카테고리 'food'을(를) 사용하는 거래가 1건 존재합니다. 삭제하려면 대체 카테고리(--replace-with)를 지정하세요.
+[힌트] 입력값의 형식 및 필수 조건을 다시 확인하세요.
 ```
 
-### ⑥ 거래 수정 (`update`) 및 삭제 (`delete`)
-수정 기능은 명확성과 재현성을 위해 **옵션 인자 기반**으로 고정 구현되어 있습니다.
+### Step 6. 거래 수정 (`update`) 및 삭제 (`delete`)
+수정 기능은 재현성과 명확성을 위해 **옵션 인자 기반**으로 고정 구현되어 있습니다.
 ```bash
-# 특정 거래 수정
-$ python -m budget_app update --id TX-000001 --amount 18000 --memo "점심(특식)"
+# 1) 특정 거래 수정
+python -m budget_app update --id TX-000001 --amount 18000 --memo "점심(특식)"
+
+# 2) 수정 결과 및 데이터 영구 유지 확인 (새 터미널 재실행 시에도 동일)
+python -m budget_app list --limit 2
+
+# 3) 존재하지 않는 ID 삭제 시도 (실패 메시지 및 종료 코드 1 확인)
+python -m budget_app delete --id TX-999999
+
+# 4) 정상 삭제
+python -m budget_app delete --id TX-000001
+```
+**실행 결과:**
+```text
 [수정 완료] id=TX-000001
-
-# 특정 거래 삭제
-$ python -m budget_app delete --id TX-000001
+[삭제 실패] 존재하지 않는 id입니다: TX-999999
 [삭제 완료] id=TX-000001
 ```
 
-### ⑦ CSV 내보내기 (`export`) 및 가져오기 (`import`)
+### Step 7. CSV 내보내기 (`export`) 및 가져오기 (`import`)
 ```bash
-# 특정 월 내역을 CSV로 내보내기 (--month 또는 --from/--to 필수)
-$ python -m budget_app export --out export.csv --month 2024-01
-[완료] export.csv (2 records)
+# 1) 특정 월 데이터를 UTF-8 CSV로 내보내기 (--month 또는 --from/--to 필수)
+python -m budget_app export --out export.csv --month 2024-01
 
-# CSV 파일에서 일괄 가져오기
-$ python -m budget_app import --from export.csv
-[완료] imported=2, skipped=0
+# 2) 생성된 CSV 파일의 헤더 및 내용 확인
+cat export.csv
+
+# 3) CSV 파일 일괄 가져오기
+python -m budget_app import --from export.csv
+```
+**실행 결과:**
+```text
+[완료] export.csv (1 records)
+date,type,category,amount,memo,tags
+2024-01-20,expense,rent,500000,1월 월세,fixed
+[완료] imported=1, skipped=0
 ```
 
 ---
@@ -133,15 +207,17 @@ $ python -m budget_app import --from export.csv
   - 기존 거래 내역에서 참조 중인 카테고리를 `category remove`로 삭제하려 할 때 단순 삭제를 차단하고 `--replace-with`로 대체 카테고리를 지정하도록 강제하여 고아 데이터(Orphan Data) 발생을 방지합니다.
 - **스택트레이스 차단 및 표준 종료 코드 (`decorators.py`)**:
   - 전역 예외 처리 데코레이터(`@handle_cli_error`)를 통해 파이썬 내부 트레이스백 노출을 원천 차단하고 `[오류]` 원인과 `[힌트]` 해결 가이드를 출력합니다.
-  - 정상 실행 완료 시 종료 코드 `0`, 입력 오류 및 파일 누락 등 예외 발생 시 `sys.exit(1)`, 사용자 강제 중단(`Ctrl+C`) 시 `sys.exit(130)`을 반환합니다 (`echo $?`로 확인 가능).
+  - 정상 실행 완료 시 종료 코드 `0`, 입력 오류 및 파일 누락 등 예외 발생 시 `sys.exit(1)`, 사용자 강제 중단(`Ctrl+C`) 시 `sys.exit(130)`을 반환합니다.
 
+**예외 처리 및 비정상 종료 코드(`echo $?`) 검증 명령어:**
 ```bash
-$ python -m budget_app update --id TX-000001 --date 2024-99-99
-[오류] 날짜 형식이 올바르지 않습니다 (YYYY-MM-DD): 2024-99-99
-[힌트] 입력값의 형식 및 필수 조건을 다시 확인하세요.
+# 1) 잘못된 날짜 형식 입력 시 스택트레이스 없이 오류 및 힌트 출력 확인
+python -m budget_app update --id TX-000002 --date 2024-99-99
+echo $?   # 출력: 1 (0이 아닌 비정상 종료 코드)
 
-$ echo $?
-1
+# 2) 존재하지 않는 파일 import 시 처리 확인
+python -m budget_app import --from not_exist.csv
+echo $?   # 출력: 1
 ```
 
 ---
